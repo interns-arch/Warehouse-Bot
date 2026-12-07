@@ -54,7 +54,7 @@ def test_portal_login_refresh_and_calls(tmp_path):
         return pickers, pl
 
     pickers, pl = asyncio.run(go())
-    assert pickers == [{"user_id": 1665, "name": "Anil"}, {"user_id": 7, "name": "Manish"}]
+    assert [(p["user_id"], p["name"]) for p in pickers] == [(1665, "Anil"), (7, "Manish")]
     login = next(x for x in seen if x[1].endswith("/auth/login"))
     assert login[3] == {"username": "wh_user", "password": "pw"}  # no device_id
     assert login[2]["cf-access-client-id"] == "cfid"

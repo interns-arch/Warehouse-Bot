@@ -202,7 +202,9 @@ class WarehousePortal:
         for r in _rows(data, "pickers"):
             uid = r.get("user_id", r.get("id"))
             if uid is not None:
-                out.append({"user_id": int(uid), "name": str(r.get("full_name") or r.get("name") or r.get("username") or "").strip()})
+                # Live, 7 Dec 2026: a row is { user_id, username, display_name, status }.
+                out.append({"user_id": int(uid), "name": str(r.get("display_name") or r.get("full_name") or r.get("name") or r.get("username") or "").strip(),
+                            "username": str(r.get("username") or "").strip(), "status": r.get("status")})
         return out
 
     async def import_picklist(self, order_id: Any, odoo_so_name: str | None) -> tuple[Any, Any]:
