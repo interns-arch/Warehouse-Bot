@@ -3,6 +3,7 @@
   GET  /health                       alive, and whether picking is on (no secrets)
   GET  /webhook/whatsapp             Meta's webhook verification (hub.challenge)
   POST /webhook/whatsapp             a picker's tap or words
+  POST /webhook/openwa               the same, from a self-hosted OpenWA gateway (WHATSAPP_PROVIDER=openwa)
   POST /api/portal/order-status      the Dealer Portal's push: { order_id, status, seller_dealer_id, ... } or { events: [...] }
   GET  /api/picking                  the dashboard: open jobs, waiting, kept for a closed chat (never shown as sent)
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import re
 from typing import Any
@@ -25,6 +27,8 @@ from .picking import PickingService
 from .portal import WarehousePortal
 from .reader import GeminiReader, Learning
 from .store import Store
+from .openwa import OpenWATransport
+from .openwa import signature_ok as openwa_signature_ok
 from .whatsapp import CloudTransport, parse_webhook, signature_ok
 
 log = logging.getLogger("app")
@@ -61,7 +65,8 @@ def same(a: str, b: str) -> bool:
 
 def build_service(settings: Settings) -> PickingService:
     store = Store(settings.data_path / "state.json")
-    return PickingService(settings, store, WarehousePortal(settings), CloudTransport(settings, store),
+    wa = OpenWATransport(settings, store) if settings.use_openwa else CloudTransport(settings, store)
+    return PickingService(settings, store, WarehousePortal(settings), wa,
                           GeminiReader(settings, Learning(settings.data_path)))
 
 
@@ -129,6 +134,42 @@ def create_app(service: PickingService | None = None, settings: Settings | None 
 
         bg.add_task(handle)
         return {"ok": True}  # Meta gets its 200 at once
+
+    seen_openwa: dict[str, None] = {}  # OpenWA retries a delivery: each idempotencyKey is handled once
+
+    @app.post("/webhook/openwa")
+    async def webhook_openwa(request: Request, bg: BackgroundTasks, x_openwa_signature: str | None = Header(None)):
+        if not settings.use_openwa or not isinstance(svc.wa, OpenWATransport):
+            raise HTTPException(404, "OpenWA is not the WhatsApp in use here (WHATSAPP_PROVIDER)")
+        raw = await request.body()
+        if not openwa_signature_ok(settings.openwa_webhook_secret, raw, x_openwa_signature):
+            raise HTTPException(401, "bad signature")
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "not JSON")
+        key = str(payload.get("idempotencyKey") or "")
+        if key:
+            if key in seen_openwa:
+                return {"ok": True, "repeat": True}
+            seen_openwa[key] = None
+            while len(seen_openwa) > 5000:
+                seen_openwa.pop(next(iter(seen_openwa)))
+
+        async def handle():
+            try:
+                msgs = await svc.wa.parse(payload)
+            except Exception as e:  # noqa: BLE001
+                log.warning("OpenWA delivery not read: %s", e.__class__.__name__)
+                return
+            for m in msgs:
+                try:
+                    await svc.on_message(m.from_, m.body, m.button_id)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("message from …%s failed: %s", m.from_[-4:], e.__class__.__name__)
+
+        bg.add_task(handle)
+        return {"ok": True}  # OpenWA gets its 200 at once
 
     @app.post("/api/portal/order-status")
     async def order_status(request: Request, bg: BackgroundTasks, x_api_key: str = Header("")):
