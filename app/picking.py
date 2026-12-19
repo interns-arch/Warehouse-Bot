@@ -35,6 +35,7 @@ DAY_S = 24 * 60 * 60
 ASK_SHORT = "Kaunsa part kam hai aur kitne pieces? (jaise: 2 pc 41602M69R21)"
 NOT_THROUGH = "Confirm abhi nahi ho paya — thodi der mein khud dobara karunga."
 TAP_HINT = "Picking complete ya Short — button dabao."
+TAP_HINT_POLL = "Picking complete ya Short — poll mein chuno, ya 1 / 2 likho."
 
 
 def ten(p: Any) -> str:
@@ -121,6 +122,10 @@ class PickingService:
     @property
     def on(self) -> bool:
         return self.s.picking_on
+
+    @property
+    def tap_hint(self) -> str:
+        return TAP_HINT_POLL if self.s.use_openwa else TAP_HINT
 
     def job(self, order_id: Any) -> dict | None:
         return self.jobs.get(f"so:{order_id}")
@@ -322,7 +327,7 @@ class PickingService:
     async def read_words(self, job: dict, text: str) -> None:
         to = job["picker"]["phone"]
         if not text.strip():
-            await self.say(to, ASK_SHORT if job["state"] == "asking" else TAP_HINT)
+            await self.say(to, ASK_SHORT if job["state"] == "asking" else self.tap_hint)
             return
         r = await self.reader.read(job, text)
         if not r:
@@ -333,7 +338,7 @@ class PickingService:
             await self.say(to, f"✅ SO {job['so']} picking confirm ho gayi." if ok else NOT_THROUGH)
             return
         if r["intent"] == "unclear":
-            await self.say(to, r.get("say") or (ASK_SHORT if job["state"] == "asking" else TAP_HINT))
+            await self.say(to, r.get("say") or (ASK_SHORT if job["state"] == "asking" else self.tap_hint))
             return
         found, need, lost = resolve(job, r["items"])
         have = {str(x["line_id"]): x["picked_qty"] for x in (job.get("partial") or {}).get("found", [])}

@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     whatsapp_graph_version: str = "v21.0"
     hold_outside_window: str = "on"  # off = send even when the 24 hours are shut
 
+    # --- Which WhatsApp to use: "cloud" (Meta's official Cloud API, above) or "openwa" (self-hosted OpenWA gateway) ---
+    whatsapp_provider: str = "cloud"
+
+    # --- OpenWA (used when WHATSAPP_PROVIDER=openwa) ---
+    openwa_url: str = "http://localhost:2785"
+    openwa_api_key: str = ""
+    openwa_session_id: str = ""
+    openwa_webhook_secret: str = ""  # checks X-OpenWA-Signature when set
+
     # --- The model that reads a picker's words ---
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -68,6 +77,10 @@ class Settings(BaseSettings):
     @property
     def picking_on(self) -> bool:
         return self.picking_whatsapp.strip().lower() in {"on", "true", "yes", "1"}
+
+    @property
+    def use_openwa(self) -> bool:
+        return self.whatsapp_provider.strip().lower() == "openwa"
 
     @property
     def pickers(self) -> list[Picker]:

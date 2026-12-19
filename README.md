@@ -15,15 +15,31 @@ Nothing runs until `PICKING_WHATSAPP=on`.
 | `app/picking.py` | The jobs: begin, assign, send, complete, short, cancel, sweep |
 | `app/portal.py` | Dealer Portal client for the warehouse manager login. Handles login (never sends `device_id`), rotating refresh tokens, Cloudflare Access headers, and the warehouse calls |
 | `app/whatsapp.py` | WhatsApp Cloud API: sends text and reply buttons, keeps messages outside the 24-hour window, parses the webhook, and checks its signature |
+| `app/openwa.py` | The same through a self-hosted OpenWA gateway: text, buttons as a poll, votes back into taps, privacy ids to phone numbers |
 | `app/reader.py` | Gemini reader for a picker's words, and the learning store |
 | `app/store.py` | One JSON file in `DATA_DIR`, written atomically, so state survives a restart |
 | `app/safetext.py` | Removes backend text (HTTP codes, JSON, setting names, links) from anything a person sees |
+
+## WhatsApp: Cloud API or OpenWA
+
+`WHATSAPP_PROVIDER` picks the WhatsApp the bot uses:
+
+- `cloud` (default): Meta's official Cloud API, as described above.
+- `openwa`: a self-hosted [OpenWA](https://github.com/rmyndharis/OpenWA) gateway (`app/openwa.py`). Set `OPENWA_URL`, `OPENWA_API_KEY`, `OPENWA_SESSION_ID` and `OPENWA_WEBHOOK_SECRET`, then create an OpenWA webhook to `http://<this host>:3011/webhook/openwa` for the events `message.received` and `poll.vote`, with the same secret.
+
+How OpenWA differs:
+
+- **No reply buttons** on an unofficial client. The two buttons go as a **WhatsApp poll** with the same titles. A vote counts as the tap. Writing `1` / `2`, or the option's words (`short`), counts as the same tap, once per poll.
+- **No 24-hour window.** Everything goes at once, so nothing is kept and the dashboard never shows "kept".
+- **Privacy ids.** A picker can arrive as `…@lid` instead of a number. The bot uses OpenWA's `senderPhone` when it is sent (`RESOLVE_LID_TO_PHONE=true` on OpenWA), and otherwise asks OpenWA's contacts API once and remembers the answer.
+- **Risk.** OpenWA drives WhatsApp Web unofficially, so the number can be restricted. Use a dedicated number that only your pickers write to.
 
 ## Endpoints
 
 - `GET /health`
 - `GET /webhook/whatsapp`: Meta's verification, using `WHATSAPP_VERIFY_TOKEN`.
 - `POST /webhook/whatsapp`: a picker's tap or words. Checks `X-Hub-Signature-256` when `WHATSAPP_APP_SECRET` is set.
+- `POST /webhook/openwa`: the same from OpenWA (`message.received`, `poll.vote`). Checks `X-OpenWA-Signature` when `OPENWA_WEBHOOK_SECRET` is set. Answers 404 unless `WHATSAPP_PROVIDER=openwa`.
 - `POST /api/portal/order-status`: needs header `x-api-key: PORTAL_STATUS_API_KEY`. The body is `{ "order_id", "status", "seller_dealer_id", "customer_name", "odoo_so_name" }`, or `{ "events": [...] }`.
 - `GET /api/picking`: the dashboard. Shows open jobs, jobs waiting for a picker, jobs kept because the picker's chat is closed (never shown as sent), and stuck jobs.
 
