@@ -109,6 +109,11 @@ class CloudTransport:
         return mid
 
     async def _post_buttons(self, to: str, text: str, buttons: list[dict]) -> str | None:
+        if len(buttons) > 3:  # a button message holds 3: more go as a list (10 rows), read back as list_reply
+            return await self._post({"to": to, "type": "interactive", "interactive": {
+                "type": "list", "body": {"text": text[:1024] or "Choose one:"},
+                "action": {"button": "Chuno", "sections": [{"title": "Options", "rows": [
+                    {"id": str(b["id"])[:200], "title": str(b["title"])[:24]} for b in buttons[:10]]}]}}})
         return await self._post({"to": to, "type": "interactive", "interactive": {
             "type": "button", "body": {"text": text[:1024] or "Choose one:"},
             "action": {"buttons": [{"type": "reply", "reply": {"id": str(b["id"])[:256], "title": str(b["title"])[:20]}} for b in buttons[:3]]}}})

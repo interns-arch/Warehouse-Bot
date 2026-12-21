@@ -7,6 +7,16 @@ When a Bijwasan sales order (Dealer Portal branch 23) is confirmed, the service 
 
 Nothing runs until `PICKING_WHATSAPP=on`.
 
+## Who picks: automatic or the manager's choice
+
+`PICKER_CHOICE` decides who gets an order:
+
+- `auto` (default): round-robin over `PICKER_NUMBERS`, as below.
+- `manager`: every new order goes to `PICKING_MANAGER` first. The manager gets the order (SO, customer, every part with its quantity and bin) and then a choice of the **free** pickers by name. On OpenWA that's a poll; on the Cloud API it's buttons, or a list when there are more than 3 pickers. The picker chosen is assigned on the portal and gets the usual list with bins and the Complete / Short choice. The manager is told `✅ SO … → <name> ko list bhej di`.
+  - A picker with an order still open is not offered. If everyone is busy, the manager is told once and asked again when the sweep finds someone free.
+  - Only a number in `PICKING_MANAGER` can choose. The first choice wins, and a later one is answered with who already has the order.
+  - Several orders can wait at once: each poll is matched to its own order, and a changed vote on a poll already answered is ignored.
+
 ## Layout
 
 | File | What it does |

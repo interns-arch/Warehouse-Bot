@@ -29,6 +29,12 @@ log = logging.getLogger("openwa")
 
 POLL_NAME_MAX = 255
 OPTION_MAX = 100
+MAX_OPEN_POLLS = 30  # per phone: a manager can have many orders waiting for a choice
+
+
+def _msg_key(mid: str | None) -> str:
+    """'true_9198…@c.us_3EB0ABCD' -> '3EB0ABCD': the same poll whether the chat is named by number or by privacy id."""
+    return str(mid or "").rsplit("_", 1)[-1]
 
 
 def chat_id(phone: str) -> str:
@@ -51,7 +57,7 @@ def signature_ok(secret: str, raw: bytes, header: str | None) -> bool:
 class OpenWATransport:
     def __init__(self, settings: Settings, store: Store, client: httpx.AsyncClient | None = None):
         self.s = settings
-        self.prompts = store.slot("openwa.prompts")  # phone -> {"poll_id", "buttons": [{id, title}]}: the last poll sent
+        self.prompts = store.slot("openwa.prompts")  # phone -> {"polls": [{"poll_id", "buttons": [{id, title}]}]}, newest last
         self.lids = store.slot("openwa.lids")  # "<id>@lid" -> phone digits, once resolved
         self._client = client
 
@@ -95,7 +101,9 @@ class OpenWATransport:
         options = [b["title"] for b in buttons]
         res = await self._post("messages/send-poll", {"chatId": chat_id(to), "name": name, "options": options, "allowMultipleAnswers": False})
         mid = res.get("messageId")
-        self.prompts.set(to, {"poll_id": mid, "buttons": buttons})
+        polls = self._polls(to)
+        polls.append({"poll_id": mid, "buttons": buttons})
+        self.prompts.set(to, {"polls": polls[-MAX_OPEN_POLLS:]})
         log.info("send -> %s: poll [%s] %s", to[-4:], "/".join(options), name[:80].replace("\n", " | "))
         return mid
 
@@ -122,22 +130,49 @@ class OpenWATransport:
         self.lids.set(wid, phone)
         return phone
 
-    def _tap(self, phone: str, picked: str) -> str | None:
-        """The option chosen (by vote, number or words) -> the button id of the last poll sent to this phone. Used once."""
-        p = self.prompts.get(phone)
-        if not p:
+    def _polls(self, phone: str) -> list[dict]:
+        p = self.prompts.get(phone) or {}
+        if "polls" in p:
+            return p["polls"]
+        return [p] if p.get("buttons") else []  # the one-poll shape kept before
+
+    def _tap(self, phone: str, picked: str, poll_id: str | None = None) -> str | None:
+        """The option chosen -> a button id. A vote names its poll; a number or words answer the newest poll.
+        Each poll is used once: a later "2" (say, a quantity) is words again, not a tap."""
+        polls = self._polls(phone)
+        if not polls:
             return None
-        buttons, w = p["buttons"], _words(picked)
-        hit = None
+        if poll_id:
+            key = _msg_key(poll_id)
+            idx = next((i for i in range(len(polls) - 1, -1, -1) if _msg_key(polls[i].get("poll_id")) == key), None)
+            if idx is None and key in (self.prompts.get("_answered") or {}).get("keys", []):
+                log.info("a second vote on a poll already answered — ignored")
+                return None
+            if idx is None:  # id shapes differ: only one open poll with this option can be it
+                w = _words(picked)
+                having = [i for i, p in enumerate(polls) if any(_words(b["title"]) == w for b in p["buttons"])]
+                if len(having) != 1:
+                    log.warning("a vote (%s) matched no single open poll — ignored", picked[:30])
+                    return None
+                idx = having[0]
+        else:
+            idx = len(polls) - 1
+        buttons, w = polls[idx]["buttons"], _words(picked)
         if w.isdigit() and 1 <= int(w) <= len(buttons):
             hit = buttons[int(w) - 1]
         else:
             hit = next((b for b in buttons if _words(b["title"]) == w), None) or \
                   next((b for b in buttons if w and len(w) >= 4 and w in _words(b["title"])), None)
-        if hit:
-            self.prompts.delete(phone)  # a later "2" (say, a quantity) is words again, not this tap
-            return hit["id"]
-        return None
+        if not hit:
+            return None
+        answered = (self.prompts.get("_answered") or {}).get("keys", [])
+        self.prompts.set("_answered", {"keys": (answered + [_msg_key(polls[idx].get("poll_id"))])[-500:]})
+        del polls[idx]
+        if polls:
+            self.prompts.set(phone, {"polls": polls})
+        else:
+            self.prompts.delete(phone)
+        return hit["id"]
 
     async def parse(self, payload: dict) -> list[Inbound]:
         """An OpenWA webhook delivery -> the messages in it, shaped like the Cloud API's."""
@@ -162,7 +197,7 @@ class OpenWATransport:
             if not phone:
                 return []
             text = str(chosen[0] if isinstance(chosen[0], str) else (chosen[0] or {}).get("name", ""))
-            button = self._tap(phone, text)
+            button = self._tap(phone, text, d.get("pollMessageId") or None)
             return [Inbound(phone, text, button, d.get("pollMessageId"))] if button else []
         return []
 

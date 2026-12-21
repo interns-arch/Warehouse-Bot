@@ -30,7 +30,7 @@ from .whatsapp import Transport, is_held
 
 log = logging.getLogger("picking")
 
-OPEN = {"new", "generated", "waiting", "assigned", "sent", "asking"}
+OPEN = {"new", "generated", "waiting", "choosing", "assigned", "sent", "asking"}
 DAY_S = 24 * 60 * 60
 ASK_SHORT = "Kaunsa part kam hai aur kitne pieces? (jaise: 2 pc 41602M69R21)"
 NOT_THROUGH = "Confirm abhi nahi ho paya — thodi der mein khud dobara karunga."
@@ -239,6 +239,8 @@ class PickingService:
                 job.update(picklist_id=pid, portal_order_id=poid or job.get("portal_order_id"), state="generated")
                 self.save(job)
                 log.info("SO %s: picklist made on the portal", job["so"])
+            if not job["picker"] and self.s.manager_chooses:
+                return await self.ask_manager(job)  # the manager's choice carries the job on (on_assign)
             if not job["picker"]:
                 p = self.next_picker()
                 if not p:
@@ -254,16 +256,7 @@ class PickingService:
                 self.save(job)
                 log.info("SO %s: given to %s on the portal", job["so"], job["picker"]["name"])
             if not job["lines"]:
-                pl = await self.portal.picklist(job["picklist_id"])
-                job["lines"] = [{"line_id": l.line_id, "part_no": l.part_no, "name": l.name, "qty": l.qty, "bin": l.bin, "picked_qty": None, "status": None}
-                                for l in pl.lines]
-                if pl.customer and not job.get("customer"):
-                    job["customer"] = pl.customer
-                if pl.so and not job.get("odoo_so"):
-                    job.update(odoo_so=pl.so, so=pl.so)
-                if not job["lines"]:
-                    raise PortalError("GET", "picklist", None, "the picklist has no lines yet")
-                self.save(job)
+                await self.read_lines(job)
             if not job["sent_to"]:
                 await self.send_list(job)
             if job.get("pending"):
@@ -273,6 +266,87 @@ class PickingService:
             self.save(job)
             log.warning("SO %s: stopped at %s — %s — the sweep tries again", job["so"], job["state"], job["last_error"])
         return job
+
+    async def read_lines(self, job: dict) -> None:
+        pl = await self.portal.picklist(job["picklist_id"])
+        job["lines"] = [{"line_id": l.line_id, "part_no": l.part_no, "name": l.name, "qty": l.qty, "bin": l.bin, "picked_qty": None, "status": None}
+                        for l in pl.lines]
+        if pl.customer and not job.get("customer"):
+            job["customer"] = pl.customer
+        if pl.so and not job.get("odoo_so"):
+            job.update(odoo_so=pl.so, so=pl.so)
+        if not job["lines"]:
+            raise PortalError("GET", "picklist", None, "the picklist has no lines yet")
+        self.save(job)
+
+    # ---------------------------------------------------------------- the manager chooses (PICKER_CHOICE=manager)
+    def busy_phones(self) -> set[str]:
+        return {ten(j["picker"]["phone"]) for j in self.all_jobs() if is_open(j) and j.get("picker")}
+
+    def is_manager(self, phone: str) -> bool:
+        return any(ten(m) == ten(phone) for m in self.s.managers)
+
+    async def ask_manager(self, job: dict) -> dict:
+        """The order, its parts and bins, and the free pickers as choices, to PICKING_MANAGER. Asked once per job;
+        when nobody is free the manager is told once, and asked when the sweep finds someone free."""
+        if job["state"] == "choosing":
+            return job  # asked already: waiting for the answer
+        if not self.s.managers:
+            log.info("SO %s: PICKER_CHOICE=manager but PICKING_MANAGER is empty — nobody to ask", job["so"])
+            job["state"] = "waiting"
+            return self.save(job)
+        if not job["lines"]:
+            await self.read_lines(job)
+        busy = self.busy_phones()
+        free = [p for p in self.s.pickers if ten(p.phone) not in busy]
+        if not free:
+            if not job.get("told_busy"):
+                for m in self.s.managers:
+                    await self.say(m, f"🆕 SO {job['so']} aaya — sab pickers busy hain. Koi free hote hi poochunga.")
+                job["told_busy"] = True
+            job["state"] = "waiting"
+            return self.save(job)
+        head, rows = list_text(job)
+        summary = "\n".join([f"🆕 Naya order — SO {job['so']}" + (f" · {job['customer']}" if job.get("customer") else ""), *rows])
+        buttons = [{"id": f"ASSIGN {job['order_id']} {p.user_id}", "title": p.name} for p in free[:12]]
+        for m in self.s.managers:
+            await self.wa.send_text(m, summary)
+            await self.wa.send_buttons(m, f"SO {job['so']} — kaun pick karega?", buttons)
+        job.update(state="choosing", asked_manager=now_iso())
+        self.save(job)
+        log.info("SO %s: manager asked to choose from %d free picker(s)", job["so"], len(free))
+        return job
+
+    async def on_assign(self, frm: str, order_id: str, user_id: str) -> bool:
+        """The manager chose a picker for an order: the job carries on, and the picker gets the list."""
+        if not self.is_manager(frm):
+            return False
+        async with self._locks[str(order_id)]:
+            job = self.job(order_id)
+            if not is_open(job):
+                await self.say(frm, f"SO {(job or {}).get('so', order_id)} ab khuli nahi hai.")
+                return True
+            if job.get("picker"):
+                await self.say(frm, f"SO {job['so']} pehle hi {job['picker']['name']} ko di ja chuki hai.")
+                return True
+            p = next((x for x in self.s.pickers if str(x.user_id) == str(user_id)), None)
+            if not p:
+                await self.say(frm, "Yeh picker list mein nahi hai.")
+                return True
+            if ten(p.phone) in self.busy_phones():
+                await self.say(frm, f"{p.name} ke paas abhi ek order khula hai — kisi aur ko chuno.")
+                job["state"] = "generated"  # ask again, with who is free now
+                await self.ask_manager(job)
+                return True
+            job.update(picker={"user_id": p.user_id, "phone": norm_phone(p.phone), "name": p.name}, state="generated", chosen_by=ten(frm))
+            self.save(job)
+            log.info("SO %s: manager chose %s", job["so"], p.name)
+            job = await self.advance(job)
+            if job.get("sent_to"):
+                await self.say(frm, f"✅ SO {job['so']} → {p.name} ko list bhej di.")
+            else:
+                await self.say(frm, f"SO {job['so']} {p.name} ko di — portal abhi nahi maana, thodi der mein khud dobara karunga.")
+            return True
 
     async def send_list(self, job: dict) -> None:
         head, rows = list_text(job)
@@ -372,6 +446,8 @@ class PickingService:
             return False
         tap = None
         parts = str(button_id or "").split()
+        if len(parts) == 3 and parts[0].upper() == "ASSIGN" and parts[1].isdigit():
+            return await self.on_assign(frm, parts[1], parts[2])
         if len(parts) == 2 and parts[0].upper() in {"PICK_DONE", "PICK_SHORT"} and parts[1].isdigit():
             tap = (parts[0].upper(), parts[1])
         if not tap and not self.picker_of(frm):
@@ -455,6 +531,7 @@ class PickingService:
             "login_set": self.s.has_warehouse_login,
             "open": count(is_open), "waiting_for_picker": count(lambda j: j["state"] == "waiting"),
             "kept_for_closed_chat": count(lambda j: is_open(j) and j.get("sent_to") == "held"),
+            "waiting_for_manager": count(lambda j: j["state"] == "choosing"),
             "stuck": count(lambda j: is_open(j) and j.get("last_error") and j["state"] in {"new", "generated", "assigned"}),
             "picked": count(lambda j: j["state"] == "picked"), "short": count(lambda j: j["state"] == "short"),
             "jobs": [{"order": j["order_id"], "so": j["so"], "customer": j.get("customer"), "state": j["state"],

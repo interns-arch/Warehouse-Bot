@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     picking_branch_id: int = 23  # Bijwasan only
     picker_numbers: str = ""  # "portalUserId:919XXXXXXXXX:Name,..."
     picking_report_to: str = ""  # "919XXXXXXXXX:Name,..."
+    picker_choice: str = "auto"  # auto = round-robin; manager = PICKING_MANAGER chooses the picker for every order
+    picking_manager: str = ""  # "919XXXXXXXXX:Name,...": who is asked to choose (picker_choice=manager)
     picking_sweep_minutes: int = 15
 
     # --- WhatsApp Cloud API ---
@@ -98,6 +100,14 @@ class Settings(BaseSettings):
     @property
     def report_to(self) -> list[str]:
         return [norm_phone(x.split(":")[0]) for x in self.picking_report_to.split(",") if digits(x.split(":")[0])]
+
+    @property
+    def manager_chooses(self) -> bool:
+        return self.picker_choice.strip().lower() == "manager"
+
+    @property
+    def managers(self) -> list[str]:
+        return [norm_phone(x.split(":")[0]) for x in self.picking_manager.split(",") if digits(x.split(":")[0])]
 
     @property
     def has_warehouse_login(self) -> bool:
