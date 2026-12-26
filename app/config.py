@@ -46,7 +46,13 @@ class Settings(BaseSettings):
     picker_numbers: str = ""  # "portalUserId:919XXXXXXXXX:Name,..."
     picking_report_to: str = ""  # "919XXXXXXXXX:Name,..."
     picker_choice: str = "auto"  # auto = round-robin; manager = PICKING_MANAGER chooses the picker for every order
+    picker_choice_ids: str = ""  # portal user ids offered to the manager, in this order; blank = every active picker
     picking_manager: str = ""  # "919XXXXXXXXX:Name,...": who is asked to choose (picker_choice=manager)
+
+    # --- Order alerts: every new order of the branch to WhatsApp (read only; independent of PICKING_WHATSAPP) ---
+    order_alerts: str = "off"  # on = live
+    order_alerts_to: str = ""  # "919XXXXXXXXX:Name,...": blank = PICKING_MANAGER
+    order_alerts_seconds: int = 60
     picking_sweep_minutes: int = 15
 
     # --- WhatsApp Cloud API ---
@@ -106,8 +112,21 @@ class Settings(BaseSettings):
         return self.picker_choice.strip().lower() == "manager"
 
     @property
+    def choice_ids(self) -> list[int]:
+        return [int(x) for x in self.picker_choice_ids.replace(" ", "").split(",") if x.isdigit()]
+
+    @property
     def managers(self) -> list[str]:
         return [norm_phone(x.split(":")[0]) for x in self.picking_manager.split(",") if digits(x.split(":")[0])]
+
+    @property
+    def order_alerts_on(self) -> bool:
+        return self.order_alerts.strip().lower() in {"on", "true", "yes", "1"}
+
+    @property
+    def alert_numbers(self) -> list[str]:
+        own = [norm_phone(x.split(":")[0]) for x in self.order_alerts_to.split(",") if digits(x.split(":")[0])]
+        return own or self.managers
 
     @property
     def has_warehouse_login(self) -> bool:

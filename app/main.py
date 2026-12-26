@@ -25,9 +25,11 @@ from fastapi.responses import PlainTextResponse
 from .config import Settings, get_settings
 from .picking import PickingService
 from .portal import WarehousePortal
+from .safetext import plain
 from .reader import GeminiReader, Learning
 from .store import Store
 from .openwa import OpenWATransport
+from .orders import OrderWatcher
 from .openwa import signature_ok as openwa_signature_ok
 from .whatsapp import CloudTransport, parse_webhook, signature_ok
 
@@ -73,13 +75,19 @@ def build_service(settings: Settings) -> PickingService:
 def create_app(service: PickingService | None = None, settings: Settings | None = None, sweep: bool = True) -> FastAPI:
     settings = settings or get_settings()
     svc = service or build_service(settings)
+    watcher = OrderWatcher(settings, svc.jobs._s, svc.portal, svc.wa, svc)  # the same state file as the picking jobs
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = None
         if sweep and svc.on:
-            log.info("picking on — branch %s, %d picker(s), %d to be told%s", settings.picking_branch_id, len(settings.pickers),
-                     len(settings.report_to), "" if settings.pickers else " — PICKER_NUMBERS is empty, nothing can be given out")
+            if settings.manager_chooses:
+                log.info("picking on — branch %s, the manager chooses (%d manager number(s)) from the portal's pickers; "
+                         "%d picker number(s) in PICKER_NUMBERS%s", settings.picking_branch_id, len(settings.managers), len(settings.pickers),
+                         "" if settings.managers else " — PICKING_MANAGER is empty, nobody will be asked")
+            else:
+                log.info("picking on — branch %s, %d picker(s), %d to be told%s", settings.picking_branch_id, len(settings.pickers),
+                         len(settings.report_to), "" if settings.pickers else " — PICKER_NUMBERS is empty, nothing can be given out")
 
             async def loop():
                 await asyncio.sleep(60)  # a restart in the middle picks up here
@@ -93,9 +101,24 @@ def create_app(service: PickingService | None = None, settings: Settings | None 
             task = asyncio.create_task(loop())
         elif sweep:
             log.info("picking over WhatsApp is off (PICKING_WHATSAPP)")
+        alerts = None
+        if sweep and watcher.on:
+            log.info("order alerts on — branch %s, every %d s, to %d number(s)%s", settings.picking_branch_id, settings.order_alerts_seconds,
+                     len(settings.alert_numbers), "" if settings.alert_numbers else " — ORDER_ALERTS_TO and PICKING_MANAGER are empty")
+
+            async def watch():
+                while True:
+                    try:
+                        await watcher.check()
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("order alerts: portal not read — %s", plain(e))
+                    await asyncio.sleep(max(20, settings.order_alerts_seconds))
+
+            alerts = asyncio.create_task(watch())
         yield
-        if task:
-            task.cancel()
+        for t in (task, alerts):
+            if t:
+                t.cancel()
         for c in (svc.portal, svc.wa):
             if hasattr(c, "aclose"):
                 await c.aclose()

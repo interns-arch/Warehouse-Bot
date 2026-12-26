@@ -207,14 +207,17 @@ class WarehousePortal:
                             "username": str(r.get("username") or "").strip(), "status": r.get("status")})
         return out
 
-    async def import_picklist(self, order_id: Any, odoo_so_name: str | None) -> tuple[Any, Any]:
-        """POST /warehouse/picklists/import-odoo. The body is still to be confirmed against openapi.json on a test order.
+    async def import_picklist(self, order_id: Any, odoo_so_name: str | None, picker_id: Any = None) -> tuple[Any, Any]:
+        """POST /warehouse/picklists/import-odoo {"order_id", "odoo_so_name", "user_id"}. The portal requires user_id; it is
+        taken to be the picker (a picklist carries assigned_to_user_id, and the picker list names its ids user_id).
         -> (picklist_id, portal order_id)"""
         body: dict[str, Any] = {}
         if order_id:
             body["order_id"] = int(order_id) if str(order_id).isdigit() else order_id
         if odoo_so_name:
             body["odoo_so_name"] = odoo_so_name
+        if picker_id is not None:
+            body["user_id"] = int(picker_id)
         data = await self._call("POST", "/warehouse/picklists/import-odoo", body, timeout=60, retry=False)
         d = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else data if isinstance(data, dict) else {}
         pl = d.get("picklist") or (d.get("picklists") or [None])[0] or d
@@ -243,11 +246,16 @@ class WarehousePortal:
 
     async def confirm_picklist(self, picklist_id: Any, picker_id: int, lines: list[dict]) -> Any:
         """POST /warehouse/picklists/{id}/confirm
-        {"picker_id", "lines": [{"picklist_line_id", "picked_qty", "material_status": ok|short|damaged, "damage_reason"}]}"""
+        {"picker_id", "lines": [{"picklist_line_id", "picked_qty", "material_status": good|short|damaged, "damage_reason"}]}"""
         body = {"picker_id": int(picker_id), "lines": [
-            {"picklist_line_id": l["line_id"], "picked_qty": int(l["picked_qty"]), "material_status": l.get("status") or "ok", "damage_reason": l.get("damage_reason")}
+            {"picklist_line_id": l["line_id"], "picked_qty": int(l["picked_qty"]), "material_status": "good" if l.get("status") in (None, "ok") else l["status"], "damage_reason": l.get("damage_reason")}
             for l in lines]}
         return await self._call("POST", f"/warehouse/picklists/{picklist_id}/confirm", body, timeout=60, retry=False)
+
+    async def orders(self, limit: int = 50, skip: int = 0) -> list[dict]:
+        """GET /orders/?limit=&skip= -> the newest orders first, every branch (the portal ignores a branch filter)."""
+        data = await self._call("GET", f"/orders/?limit={int(limit)}&skip={int(skip)}")
+        return [r for r in _rows(data, "orders") if isinstance(r, dict)]
 
     async def order(self, order_id: Any) -> dict:
         """GET /orders/{id} — only to tell the branch when the push did not name it."""

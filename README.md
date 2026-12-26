@@ -13,9 +13,19 @@ Nothing runs until `PICKING_WHATSAPP=on`.
 
 - `auto` (default): round-robin over `PICKER_NUMBERS`, as below.
 - `manager`: every new order goes to `PICKING_MANAGER` first. The manager gets the order (SO, customer, every part with its quantity and bin) and then a choice of the **free** pickers by name. On OpenWA that's a poll; on the Cloud API it's buttons, or a list when there are more than 3 pickers. The picker chosen is assigned on the portal and gets the usual list with bins and the Complete / Short choice. The manager is told `✅ SO … → <name> ko list bhej di`.
+  - **The pickers offered come from the portal** (`GET /warehouse/picker`, active ones only, read at most every 10 minutes; if the portal can't be read, the last list, else `PICKER_NUMBERS`). A poll holds 12 options, so it shows 11 names and **➡️ Aur pickers** for the next set.
+  - The portal holds no phone numbers, so a picker's WhatsApp number still comes from `PICKER_NUMBERS`, matched by portal user id. A name marked **📵** has no number: if chosen, they are assigned on the portal, the list goes to the manager to hand over, and the manager taps Complete / Short for them.
   - A picker with an order still open is not offered. If everyone is busy, the manager is told once and asked again when the sweep finds someone free.
   - Only a number in `PICKING_MANAGER` can choose. The first choice wins, and a later one is answered with who already has the order.
   - Several orders can wait at once: each poll is matched to its own order, and a changed vote on a poll already answered is ignored.
+
+### Orders read from the portal
+
+With `ORDER_ALERTS=on` the bot reads `GET /orders/` every `ORDER_ALERTS_SECONDS` (default 60) and tells `ORDER_ALERTS_TO`, or `PICKING_MANAGER` when that is blank, once about every order of `PICKING_BRANCH_ID` from today and the two days before. More than 3 at a time go as one summary. The portal lists by order id, not date, and split orders have very large ids, so the bot reads on until it has every order of the last 7 days.
+
+The portal's picker list does not say who works at which branch. `PICKER_CHOICE_IDS` holds the portal user ids to offer, in that order; blank offers every active picker.
+
+With `PICKING_WHATSAPP=on` and `PICKER_CHOICE=manager`, an order that is ready (order and DO confirmed, SO made, nobody on it yet) comes with the picker choice, at most 5 per read. One that is still `Unallocated` or `Allocated` is asked for when the portal confirms it. If the portal moves an order on while its choice is open, the choice is closed. Nothing is written to the portal until the manager chooses. Then the picklist is made, the picker assigned, and Complete / Short confirms it. If the portal gives no clear answer when the picklist is made, the bot stops and tells the manager, so it never makes a second one.
 
 ## Layout
 
@@ -85,7 +95,7 @@ Read-only live check. It logs in and lists the pickers, printing the count and n
 
 ## Still to confirm on the portal (on one test order, before going live)
 
-- The body of `POST /warehouse/picklists/import-odoo`. The current guess is `order_id` and `odoo_so_name`.
+- The body of `POST /warehouse/picklists/import-odoo`: `order_id`, `odoo_so_name` and `user_id`. The portal requires `user_id`; the bot sends the chosen picker, which is not yet proved on a real order.
 - Whether `assign-picker` takes the portal order id (sent now) or the picklist id.
 - The allowed `material_status` values. `ok`, `short` and `damaged` are assumed.
 - Which field names the order's branch, when the push leaves out `seller_dealer_id`.

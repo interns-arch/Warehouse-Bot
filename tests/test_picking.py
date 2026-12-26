@@ -29,7 +29,7 @@ class FakePortal:
         self.next_pl = 900
         self.lines = [Line(5001, "82202M74LA3", "Door Latch FL", 1, "A-12"), Line(5002, "41602M69R21", "Shocker FL", 2, "C-03")]
 
-    async def import_picklist(self, order_id, odoo):
+    async def import_picklist(self, order_id, odoo, picker_id=None):
         self.calls.append(("import", order_id))
         if "import" in self.fails:
             raise PortalError("POST", "/warehouse/picklists/import-odoo", 502)

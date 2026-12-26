@@ -63,7 +63,7 @@ def test_portal_login_refresh_and_calls(tmp_path):
     assert call[2]["authorization"] == "Bearer a2" and call[2]["cf-access-client-secret"] == "cfsec"
     assert pl.customer == "Kalra Motors" and pl.lines[0].bin == "A-12"
     conf = next(x for x in seen if x[1].endswith("/confirm"))
-    assert conf[3] == {"picker_id": 7, "lines": [{"picklist_line_id": 1, "picked_qty": 1, "material_status": "ok", "damage_reason": None}]}
+    assert conf[3] == {"picker_id": 7, "lines": [{"picklist_line_id": 1, "picked_qty": 1, "material_status": "good", "damage_reason": None}]}
 
 
 def test_whatsapp_holds_outside_window_and_flushes(tmp_path):
